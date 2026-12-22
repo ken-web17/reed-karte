@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>リードカルテ</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+JP:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef0f2;--p:#fff;--ink:#17212b;--sub:#5d6873;--line:#c9ced4;--ac:#1f4e79}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 "IBM Plex Sans JP",sans-serif}
+header{background:var(--ink);color:#fff;padding:10px 16px;display:flex;justify-content:space-between;align-items:center}
+main{max-width:720px;margin:auto;padding:12px}
+section{background:var(--p);border:1px solid var(--line);padding:14px;margin-bottom:12px}
+input,select,textarea,button{font:inherit;width:100%;padding:8px;border:1px solid var(--line);border-radius:3px;background:#fff;color:var(--ink);margin:4px 0}
+button{background:var(--ac);color:#fff;border-color:var(--ac);cursor:pointer}button.s{background:#fff;color:var(--ac)}
+header button{width:auto}
+.row{display:flex;gap:8px}nav{display:flex;gap:8px;margin-bottom:8px}
+canvas{width:100%;aspect-ratio:3/1;background:#e3e6e9;border:2px dashed var(--ac);touch-action:none;cursor:move}
+input[type=range]{padding:0;border:0}
+input.score{appearance:none;height:14px;border-radius:7px;background:linear-gradient(90deg,#b23a3a,#d9a521,#2f7d4f)}
+input.score::-webkit-slider-thumb{appearance:none;width:26px;height:26px;border-radius:50%;background:#fff;border:3px solid var(--ink)}
+.item{display:grid;grid-template-columns:120px 1fr auto;gap:10px;align-items:center;border-bottom:1px solid var(--line);padding:8px 0;cursor:pointer}
+img{width:100%;display:block}b.n{font-size:20px}small{color:var(--sub)}
+.log{border-top:1px solid var(--line);padding:6px 0;white-space:pre-wrap}
+</style></head><body>
+<header><strong>リードカルテ</strong><button id="out" hidden>ログアウト</button></header>
+<main>
+<section id="login" hidden><input id="em" type="email" placeholder="メールアドレス"><input id="pw" type="password" placeholder="パスワード(6文字以上)"><button id="in">ログイン</button><button id="up" class="s">新規登録</button></section>
+<div id="app" hidden>
+<nav><button data-v="list">検索</button><button data-v="add" class="s">新規登録</button></nav>
+<section id="list">
+<input id="q" placeholder="番号・銘柄・厚さ・メモで検索">
+<details><summary>写真の模様で探す</summary><div id="c2"></div><button id="find">似ているリードを探す</button></details>
+<div id="items"></div></section>
+<section id="add" hidden><div id="c1"></div>
+<label>銘柄<select id="brand"></select></label><label>厚さ<select id="st"></select></label>
+<div id="f1"></div><button id="save">このリードを登録</button></section>
+<section id="detail" hidden></section>
+</div></main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+// ▼ Firebaseコンソールの「ウェブアプリの設定」をここに貼り付ける
+const firebaseConfig = {
+  apiKey: "",
+  authDomain: "",
+  projectId: "",
+  appId: ""
+};
+// ▲
+const $=s=>document.querySelector(s);
+if(!firebaseConfig.apiKey){document.querySelector('main').innerHTML='<section>index.html の firebaseConfig を設定してください。</section>';throw 0}
+firebase.initializeApp(firebaseConfig);
+const auth=firebase.auth(),db=firebase.firestore();
+let col,reeds=[],stop;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fail=e=>alert('処理できませんでした: '+e.message);
+$('#brand').innerHTML=['バンドレン トラディショナル(青箱)','バンドレン V.12','バンドレン 56 rue Lepic','バンドレン V21','ダダリオ レゼルヴ','ダダリオ レゼルヴ クラシック','ダダリオ レゼルヴ エボリューション','ダダリオ ロイヤル','その他'].map(x=>`<option>${x}</option>`).join('');
+$('#st').innerHTML=['2.0','2.5','3.0','3.5','3.5+','4.0'].map(x=>`<option>${x}</option>`).join('');
+
+function form(el){
+  el.innerHTML='<label>点数 <b class="n">5</b> / 10<input class="score" type="range" min="0" max="10" step="1" value="5"></label><textarea rows="3" placeholder="メモ(鳴り方、使った本番、天候など)"></textarea>';
+  const r=el.querySelector('input'),m=el.querySelector('textarea'),b=el.querySelector('b');
+  r.oninput=()=>b.textContent=r.value;
+  return {get:()=>({at:Date.now(),score:+r.value,memo:m.value.trim()}),reset:()=>{r.value=5;b.textContent=5;m.value=''}};
+}
+
+function cropper(el){
+  el.innerHTML=`<input type="file" accept="image/*"><canvas width="600" height="200"></canvas>
+  <small>削っていない部分だけを枠いっぱいに合わせます。削り目の境目を左端、お尻を右端に。</small>
+  <label>拡大<input type="range" class="z" min="0.5" max="8" step="0.01" value="1"></label>
+  <label>傾き<input type="range" class="t" min="-15" max="15" step="0.5" value="0"></label><button class="s">90°回転</button>`;
+  const f=el.querySelector('[type=file]'),c=el.querySelector('canvas'),g=c.getContext('2d'),z=el.querySelector('.z'),t=el.querySelector('.t');
+  let img,x=0,y=0,rot=0,p;
+  const draw=()=>{g.clearRect(0,0,600,200);if(!img)return;g.save();g.translate(300+x,100+y);g.rotate((rot+ +t.value)*Math.PI/180);
+    const k=600/Math.max(img.width,img.height)*z.value;g.scale(k,k);g.drawImage(img,-img.width/2,-img.height/2);g.restore()};
+  const reset=()=>{img=null;x=y=rot=0;z.value=1;t.value=0;f.value='';draw()};
+  f.onchange=()=>{const file=f.files[0];if(!file)return;const i=new Image();i.onload=()=>{img=i;x=y=0;draw()};i.onerror=()=>alert('この画像は読み込めません。JPEGかPNGを選んでください。');i.src=URL.createObjectURL(file)};
+  z.oninput=t.oninput=draw;
+  el.querySelector('button').onclick=()=>{rot+=90;draw()};
+  c.onpointerdown=e=>{p=e;c.setPointerCapture(e.pointerId)};
+  c.onpointermove=e=>{if(!p)return;const s=600/c.clientWidth;x+=(e.clientX-p.clientX)*s;y+=(e.clientY-p.clientY)*s;p=e;draw()};
+  c.onpointerup=c.onpointercancel=()=>p=null;
+  return {get:()=>img?c.toDataURL('image/jpeg',0.82):null,reset};
+}
+
+// 模様の比較:明るさのムラを除き、少しずらしながら相関をとる
+function feature(src){return new Promise(res=>{const i=new Image();i.onload=()=>{
+  const W=120,H=40,c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');g.drawImage(i,0,0,W,H);
+  const d=g.getImageData(0,0,W,H).data,a=[];for(let k=0;k<d.length;k+=4)a.push(.3*d[k]+.6*d[k+1]+.1*d[k+2]);
+  res(a.map((v,k)=>{const x=k%W,y=k/W|0;let s=0,n=0;for(let j=-5;j<=5;j++)for(let l=-5;l<=5;l++){const X=x+l,Y=y+j;if(X>=0&&X<W&&Y>=0&&Y<H){s+=a[Y*W+X];n++}}return v-s/n}))};i.src=src})}
+function similarity(a,b){let best=0;for(let dy=-3;dy<=3;dy++)for(let dx=-5;dx<=5;dx++){let ab=0,aa=0,bb=0;
+  for(let y=3;y<37;y++)for(let x=5;x<115;x++){const p=a[y*120+x],q=b[(y+dy)*120+x+dx];ab+=p*q;aa+=p*p;bb+=q*q}
+  best=Math.max(best,ab/Math.sqrt(aa*bb||1))}return best}
+
+const c1=cropper($('#c1')),c2=cropper($('#c2')),f1=form($('#f1'));
+function show(v){['list','add','detail'].forEach(i=>$('#'+i).hidden=i!==v);document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('s',b.dataset.v!==v))}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.v));
+
+function render(list=reeds,sim){
+  const q=$('#q').value.toLowerCase().split(/\s+/);
+  const rows=sim?list:list.filter(r=>q.every(w=>[r.no,r.brand,r.strength,...r.logs.map(l=>l.memo)].join(' ').toLowerCase().includes(w)));
+  $('#items').innerHTML=rows.map(r=>`<div class="item" data-id="${r.id}"><img src="${esc(r.photo)}" alt=""><div>${esc(r.no)}<br><small>${esc(r.brand)} ${esc(r.strength)}${r.sim!=null&&sim?`<br>類似度 ${Math.round(r.sim*100)}`:''}</small></div><b class="n">${r.logs.at(-1).score}</b></div>`).join('')||'<p>該当するリードがありません。</p>';
+  document.querySelectorAll('.item').forEach(e=>e.onclick=()=>detail(e.dataset.id));
+}
+$('#q').oninput=()=>render();
+
+function detail(id){
+  const r=reeds.find(r=>r.id===id),d=$('#detail');
+  d.innerHTML=`<h2>${esc(r.no)}</h2><p>${esc(r.brand)} / 厚さ ${esc(r.strength)}</p><img src="${esc(r.photo)}" alt="リードの模様"><div></div><button>記録を追加</button><h3>これまでの記録</h3>`+
+    [...r.logs].reverse().map(l=>`<div class="log"><b>${l.score}点</b> <small>${new Date(l.at).toLocaleString('ja-JP')}</small>\n${esc(l.memo)}</div>`).join('')+'<button class="s">このリードを削除</button>';
+  const f=form(d.querySelector('div')),[add,del]=d.querySelectorAll('button');
+  add.onclick=()=>{const l=f.get();r.logs.push(l);col.doc(id).update({logs:firebase.firestore.FieldValue.arrayUnion(l)}).catch(fail);detail(id)};
+  del.onclick=()=>{if(confirm(r.no+' を削除しますか?')){col.doc(id).delete().catch(fail);show('list')}};
+  show('detail');
+}
+
+$('#save').onclick=()=>{
+  const photo=c1.get();if(!photo)return alert('リードの写真を添付してください。');
+  const no='R-'+String(Math.max(0,...reeds.map(r=>+r.no.slice(2)))+1).padStart(3,'0');
+  col.add({no,photo,brand:$('#brand').value,strength:$('#st').value,logs:[f1.get()]}).catch(fail);
+  c1.reset();f1.reset();alert(no+' を登録しました。ケースにもこの番号を書いておくと確実です。');show('list');
+};
+$('#find').onclick=async()=>{
+  const p=c2.get();if(!p)return alert('写真を添付してください。');
+  const a=await feature(p);
+  for(const r of reeds){r.f??=await feature(r.photo);r.sim=similarity(a,r.f)}
+  render([...reeds].sort((a,b)=>b.sim-a.sim).slice(0,3),true);
+};
+
+const sign=fn=>auth[fn]($('#em').value,$('#pw').value).catch(fail);
+$('#in').onclick=()=>sign('signInWithEmailAndPassword');
+$('#up').onclick=()=>sign('createUserWithEmailAndPassword');
+$('#out').onclick=()=>auth.signOut();
+auth.onAuthStateChanged(u=>{
+  stop?.();reeds=[];$('#items').innerHTML='';$('#detail').innerHTML='';c1.reset();c2.reset();f1.reset();
+  $('#login').hidden=!!u;$('#app').hidden=!u;$('#out').hidden=!u;
+  if(!u)return;show('list');
+  col=db.collection('users').doc(u.uid).collection('reeds');
+  stop=col.onSnapshot(s=>{reeds=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.no.localeCompare(b.no,'ja',{numeric:true}));render()},fail);
+});
+</script></body></html>
